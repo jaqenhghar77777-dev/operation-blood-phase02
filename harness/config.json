@@ -43,7 +43,7 @@
       "compile_command": ["/tools/blood/blood", "build", "-o", "solution"],
       "compile_env": {
         "BLOOD_CC": "/tools/blood/clang-gnu",
-        "BLOOD_CACHE_DIR": "/work/.blood-cache",
+        "BLOOD_CACHE_DIR": "/cache/blood",
         "BLOOD_CACHE_MAX_GB": "1",
         "BLOOD_DAEMON": "0"
       },
