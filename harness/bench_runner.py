@@ -302,7 +302,8 @@ except Exception:
     r["network_connect"] = "DENIED"
 r["api_key_env"] = "PRESENT" if "OPENROUTER_API_KEY" in os.environ else "ABSENT"
 r["hidden_env"] = "PRESENT" if "BLOOD_HIDDEN_CASES_B64" in os.environ else "ABSENT"
-r["proc_entries"] = len(os.listdir("/proc"))
+r["pid"] = os.getpid()
+r["proc_pids"] = sorted([int(x) for x in os.listdir("/proc") if x.isdigit()])
 print(json.dumps(r))
 ''')
     rec = sandbox_run(work, ["python3", "probe.py"], timeout=30, measure=False)
@@ -324,7 +325,7 @@ print(json.dumps(r))
         result.get("network_connect") == "DENIED" and
         result.get("api_key_env") == "ABSENT" and
         result.get("hidden_env") == "ABSENT" and
-        isinstance(result.get("proc_entries"), int) and result["proc_entries"] < 50
+        isinstance(result.get("proc_pids"), list) and len(result["proc_pids"]) < 20
     )
     shutil.rmtree(base, ignore_errors=True)
     shutil.rmtree(private, ignore_errors=True)
