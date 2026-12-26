@@ -128,7 +128,7 @@ def bwrap_base_args() -> list[str]:
     args = [
         BWRAP,
         "--unshare-all", "--unshare-user", "--die-with-parent", "--new-session",
-        "--clearenv", "--cap-drop", "ALL",
+        "--clearenv",
         "--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp",
     ]
     for name in ("bin", "sbin", "lib", "lib64"):
