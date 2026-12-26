@@ -17,9 +17,11 @@ against the frozen SHA-256 before any model inference. The OpenRouter API key is
 also a repository secret and is never placed in the sandbox environment.
 
 The workflow is manual (`workflow_dispatch`) with read-only `contents`
-permission. Generated code executes inside a fresh bubblewrap sandbox with
-network namespace isolation, cleared environment, read-only toolchains, a
-private work directory, and no access to hidden tests or host workspace.
+permission. Generated code executes inside a fresh Docker container with
+network disabled (`--network none`), read-only root filesystem, all capabilities
+dropped, no-new-privileges, unique uid/gid, pids/memory/cpu limits, cleared
+environment, read-only toolchains, a private work directory, and no access to
+hidden tests or host workspace.
 
 No Orion, FREEDOM, Hermes, or shared infrastructure files are modified by this
 repository.

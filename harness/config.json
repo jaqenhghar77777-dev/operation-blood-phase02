@@ -60,6 +60,6 @@
     "compile_timeout_seconds": 120,
     "run_timeout_seconds": 15,
     "persistent_daemon_allowed": false,
-    "sandbox": "bubblewrap: unshare user/mount/pid/net/ipc/uts, cleared env, read-only /usr and /tools, only workdir writable, hidden tests outside sandbox"
+    "sandbox": "docker: --network none, --read-only rootfs, --cap-drop ALL, no-new-privileges, unique uid/gid, pids/memory/cpu limits, only workdir writable and tools read-only; hidden tests outside sandbox"
   }
 }

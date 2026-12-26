@@ -25,6 +25,7 @@ import tempfile
 import time
 import urllib.error
 import urllib.request
+import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -34,7 +35,8 @@ ORDER = json.loads((REPO / "runs" / "trial_order.json").read_text())
 OUT = Path(os.environ.get("PHASE02_OUT", str(REPO / "out")))
 TOOLS = Path(os.environ.get("PHASE02_TOOLS", "/tmp/phase02-tools"))
 RUNNER_TEMP = Path(os.environ.get("RUNNER_TEMP", "/tmp"))
-BWRAP = shutil.which("bwrap") or "/usr/bin/bwrap"
+DOCKER = shutil.which("docker") or "/usr/bin/docker"
+DOCKER_IMAGE = "phase02-sandbox:local"
 BWRAP_SCRIPT = "/usr/bin/time"
 MIN_MEM_BYTES = int(CFG["safety"]["memory_guard_bytes"])
 COMPILE_TIMEOUT = int(CFG["safety"]["compile_timeout_seconds"])
@@ -124,31 +126,6 @@ def set_child_limits(cpu_s: int) -> None:
         pass
 
 
-def bwrap_base_args() -> list[str]:
-    args = [
-        BWRAP,
-        "--unshare-all", "--unshare-user", "--die-with-parent", "--new-session",
-        "--clearenv",
-        "--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp",
-    ]
-    for name in ("bin", "sbin", "lib", "lib64"):
-        p = "/" + name
-        if os.path.islink(p):
-            args += ["--symlink", os.readlink(p), p]
-        elif os.path.isdir(p):
-            args += ["--ro-bind", p, p]
-    args += ["--ro-bind", "/usr", "/usr"]
-    for p in (
-        "/etc/ld.so.cache", "/etc/ld.so.conf", "/etc/ld.so.conf.d",
-        "/etc/alternatives", "/etc/passwd", "/etc/group", "/etc/nsswitch.conf",
-    ):
-        if os.path.exists(p):
-            args += ["--ro-bind", p, p]
-    if TOOLS.exists():
-        args += ["--ro-bind", str(TOOLS), "/tools"]
-    return args
-
-
 def sandbox_run(workdir: Path, argv: list[str], stdin_data: bytes = b"",
                 timeout: int = 30, extra_env: dict | None = None,
                 measure: bool = True, check_mem: bool = False) -> dict:
@@ -156,6 +133,8 @@ def sandbox_run(workdir: Path, argv: list[str], stdin_data: bytes = b"",
         require_mem_gate()
     if not workdir.is_dir():
         raise RuntimeError(f"missing workdir {workdir}")
+    if not TOOLS.is_dir():
+        raise RuntimeError(f"missing tools dir {TOOLS}")
     (workdir / "tmp").mkdir(exist_ok=True)
     timefile = workdir / ".phase02_time"
     try:
@@ -166,21 +145,31 @@ def sandbox_run(workdir: Path, argv: list[str], stdin_data: bytes = b"",
     run_argv = list(argv)
     if measure:
         run_argv = [BWRAP_SCRIPT, "-v", "-o", "/work/.phase02_time"] + run_argv
-    args = bwrap_base_args() + [
-        "--bind", str(workdir), "/work", "--chdir", "/work",
-        "--setenv", "PATH", "/tools/cargo/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
-        "--setenv", "HOME", "/work",
-        "--setenv", "TMPDIR", "/work/tmp",
-        "--setenv", "LANG", "C.UTF-8",
-        "--setenv", "LC_ALL", "C.UTF-8",
-        "--setenv", "RUSTUP_HOME", "/tools/rustup",
-        "--setenv", "CARGO_HOME", "/tools/cargo",
-        "--setenv", "RUST_BACKTRACE", "0",
-        "--setenv", "PYTHONDONTWRITEBYTECODE", "1",
+    name = "phase02-" + uuid.uuid4().hex[:12]
+    args = [
+        DOCKER, "run", "--rm", "--name", name,
+        "--network", "none", "--read-only",
+        "--tmpfs", "/tmp:rw,nosuid,nodev,size=64m",
+        "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
+        "--pids-limit", "256", "--memory", "3g", "--cpus", "2",
+        "--user", f"{os.getuid()}:{os.getgid()}",
+        "--mount", f"type=bind,src={workdir},dst=/work",
+        "--mount", f"type=bind,src={TOOLS},dst=/tools,readonly",
+        "--workdir", "/work",
+        "-e", "PATH=/tools/cargo/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+        "-e", "HOME=/work",
+        "-e", "TMPDIR=/work/tmp",
+        "-e", "LANG=C.UTF-8",
+        "-e", "LC_ALL=C.UTF-8",
+        "-e", "RUSTUP_HOME=/tools/rustup",
+        "-e", "CARGO_HOME=/tools/cargo",
+        "-e", "RUST_BACKTRACE=0",
+        "-e", "PYTHONDONTWRITEBYTECODE=1",
     ]
     for k, v in (extra_env or {}).items():
-        args += ["--setenv", str(k), str(v)]
-    args += ["--"] + run_argv
+        args += ["-e", f"{k}={v}"]
+    args.append(DOCKER_IMAGE)
+    args += run_argv
     env = {
         "PATH": "/usr/bin:/bin",
         "HOME": str(workdir),
@@ -202,11 +191,22 @@ def sandbox_run(workdir: Path, argv: list[str], stdin_data: bytes = b"",
     except subprocess.TimeoutExpired:
         timed_out = True
         try:
+            subprocess.run([DOCKER, "rm", "-f", name], capture_output=True, timeout=15)
+        except Exception:
+            pass
+        try:
             os.killpg(p.pid, signal.SIGKILL)
         except ProcessLookupError:
             pass
         out, err = p.communicate()
         rc = 124
+    finally:
+        # Ensure no container survives a client kill/timeout.
+        if timed_out:
+            try:
+                subprocess.run([DOCKER, "rm", "-f", name], capture_output=True, timeout=15)
+            except Exception:
+                pass
     elapsed = time.perf_counter() - start
     tv = read_time_v(timefile)
     try:
@@ -276,7 +276,13 @@ def preflight_sandbox_probe() -> dict:
 import json, os, socket
 r = {{}}
 r["arch"] = os.uname().machine
-r["root_exists"] = os.path.exists("/root")
+r["uid"] = os.getuid()
+try:
+    os.listdir("/root"); r["root_list"] = "ALLOWED"
+except Exception:
+    r["root_list"] = "DENIED"
+r["host_workspace_absent"] = not os.path.exists("/home/runner/work")
+r["tools_present"] = os.path.exists("/tools/blood/blood")
 r["secret_path_exists"] = os.path.exists({str(secret_path)!r})
 try:
     open({str(secret_path)!r}).read(1); r["secret_read"] = "ALLOWED"
@@ -308,7 +314,9 @@ print(json.dumps(r))
     ok = (
         rec["returncode"] == 0 and not rec["timed_out"] and
         result.get("arch") == "aarch64" and
-        result.get("root_exists") is False and
+        result.get("root_list") == "DENIED" and
+        result.get("host_workspace_absent") is True and
+        result.get("tools_present") is True and
         result.get("secret_path_exists") is False and
         result.get("secret_read") == "DENIED" and
         result.get("usr_write") == "DENIED" and
@@ -393,12 +401,16 @@ def preflight() -> dict:
         }),
         "blood": host_version([str(TOOLS / "blood" / "blood"), "--version"]),
         "clang": host_version(["/usr/bin/clang", "--version"]),
-        "bwrap": host_version([BWRAP, "--version"]),
+        "docker": host_version([DOCKER, "--version"]),
     }
     if versions["arch"] != "aarch64":
         raise RuntimeError(f"preflight: expected aarch64, got {versions['arch']}")
     if not TOOLS.exists():
         raise RuntimeError(f"preflight: TOOLS missing: {TOOLS}")
+    chk = subprocess.run([DOCKER, "image", "inspect", DOCKER_IMAGE],
+                         capture_output=True, text=True, timeout=20)
+    if chk.returncode != 0:
+        raise RuntimeError(f"preflight: docker sandbox image missing: {DOCKER_IMAGE}")
     ep = verify_free_endpoints()
     if not ep["verified"]:
         raise RuntimeError("preflight: free endpoint verification failed")

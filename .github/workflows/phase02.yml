@@ -29,12 +29,27 @@ jobs:
           free -b || true
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            bubblewrap clang lld time ca-certificates curl xz-utils \
+            clang lld time ca-certificates curl xz-utils \
             build-essential python3
-          echo "bwrap=$(bwrap --version)"
+          echo "docker=$(docker --version)"
           echo "clang=$(clang --version | head -1)"
           echo "python=$(python3 --version)"
           echo "time=$(/usr/bin/time --version 2>&1 | head -1)"
+
+      - name: Build Operation BLOOD Docker sandbox image
+        shell: bash
+        run: |
+          set -euo pipefail
+          tmp="$(mktemp -d)"
+          cat > "$tmp/Dockerfile" <<'DOCKERFILE'
+          FROM ubuntu:24.04
+          RUN apt-get update && apt-get install -y --no-install-recommends \
+              python3 gcc libc6-dev clang lld time ca-certificates && \
+              rm -rf /var/lib/apt/lists/*
+          DOCKERFILE
+          docker build --platform linux/arm64 -t phase02-sandbox:local "$tmp"
+          rm -rf "$tmp"
+          docker run --rm phase02-sandbox:local python3 --version
 
       - name: Install Rust 1.100.1 into runner-local tools
         shell: bash
